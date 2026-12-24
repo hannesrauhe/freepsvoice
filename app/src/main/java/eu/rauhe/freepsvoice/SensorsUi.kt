@@ -4,16 +4,15 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextAlign
@@ -53,6 +52,10 @@ fun SensorsScreen(vm: AppViewModel, onDismiss: () -> Unit, onEdit: () -> Unit) {
                 Text(vm.sensorError, color = MaterialTheme.colorScheme.error,
                     style = MaterialTheme.typography.bodyMedium)
             }
+            if (vm.sensorNote.isNotEmpty()) {
+                Text(vm.sensorNote, color = MaterialTheme.colorScheme.primary,
+                    style = MaterialTheme.typography.bodyMedium)
+            }
             if (groups.isEmpty() && !vm.sensorLoading) {
                 Text("Keine Eigenschaften gewählt.", style = MaterialTheme.typography.titleMedium)
             } else {
@@ -67,24 +70,28 @@ fun SensorsScreen(vm: AppViewModel, onDismiss: () -> Unit, onEdit: () -> Unit) {
                         Column(
                             Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) { groups.take(half).forEach { SensorGroupCard(it) } }
+                        ) { groups.take(half).forEach { SensorGroupCard(vm, it) } }
                         Column(
                             Modifier.weight(1f),
                             verticalArrangement = Arrangement.spacedBy(12.dp),
-                        ) { groups.drop(half).forEach { SensorGroupCard(it) } }
+                        ) { groups.drop(half).forEach { SensorGroupCard(vm, it) } }
                     }
                 } else {
-                    groups.forEach { SensorGroupCard(it) }
+                    groups.forEach { SensorGroupCard(vm, it) }
                 }
             }
         }
     }
 }
 
-/** One device type: every sensor of the group as a row, values aligned under its property. */
+/**
+ * One device type: every sensor of the group as a row, values aligned under its property.
+ * A value whose property has a set-action on that device opens the action dialog on tap.
+ */
 @Composable
-fun SensorGroupCard(group: Sensors.Group) {
+fun SensorGroupCard(vm: AppViewModel, group: Sensors.Group) {
     val colors = MaterialTheme.colorScheme
+    var editing by remember { mutableStateOf<Triple<String, String, AppViewModel.SensorEditor>?>(null) }
     Column(
         modifier = Modifier
             .fillMaxWidth()
@@ -109,84 +116,46 @@ fun SensorGroupCard(group: Sensors.Group) {
                 Text(alias, style = MaterialTheme.typography.bodyMedium,
                     maxLines = 1, overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1.6f))
-                values.forEach {
-                    Text(it, style = MaterialTheme.typography.bodyMedium,
-                        textAlign = TextAlign.End, modifier = Modifier.weight(1f))
+                values.forEachIndexed { i, value ->
+                    val editor = vm.sensorEditor(alias, group.props[i])
+                    Text(value,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (editor == null) Color.Unspecified else colors.primary,
+                        textAlign = TextAlign.End,
+                        modifier = Modifier.weight(1f)
+                            .then(if (editor == null) Modifier else Modifier.clickable {
+                                editing = Triple(alias, group.props[i], editor)
+                            }),
+                    )
                 }
             }
         }
+    }
+    val edit = editing
+    val param = edit?.third?.param
+    if (edit != null && param != null) {
+        ActionDialog(
+            action = edit.third.action,
+            param = param,
+            onDismiss = { editing = null },
+            onExecute = {
+                vm.setSensorValue(edit.third.id, edit.third.action, it)
+                editing = null
+            },
+        )
     }
 }
 
 /** Property picker: search plus chips ordered by how many sensors have them. */
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SensorPickerScreen(vm: AppViewModel, onDismiss: () -> Unit) {
-    var sel by remember { mutableStateOf(vm.sensorProps) }
-    var query by remember { mutableStateOf("") }
     LaunchedEffect(Unit) { vm.loadSensorUniverse() }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = { Text("Eigenschaften") },
-                navigationIcon = { BackButton(onDismiss) },
-                actions = {
-                    IconButton(onClick = { vm.saveSensorProps(sel); onDismiss() }) {
-                        Icon(Icons.Default.Check, contentDescription = "Speichern",
-                            modifier = Modifier.size(32.dp))
-                    }
-                },
-            )
-        },
-    ) { pad ->
-        Column(
-            modifier = Modifier.fillMaxSize().padding(pad).padding(horizontal = 24.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            if (vm.sensorUniverseError.isNotEmpty()) {
-                Text(vm.sensorUniverseError, color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium)
-            }
-            OutlinedTextField(
-                value = query, onValueChange = { query = it },
-                label = { Text("Suchen") }, singleLine = true,
-                trailingIcon = {
-                    Text("✕", modifier = Modifier
-                        .clip(CircleShape)
-                        .clickable { query = "" }
-                        .padding(8.dp))
-                },
-            )
-            val universe = vm.sensorUniverse
-            if (universe == null && vm.sensorUniverseError.isEmpty()) {
-                Text("Lade…", style = MaterialTheme.typography.bodyMedium)
-            } else if (universe != null) {
-                // Selected first in their own order, then the rest by sensor count.
-                val rest = Sensors.filter(Sensors.editorOrder(universe), query)
-                    .filter { it !in sel }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalArrangement = Arrangement.spacedBy(6.dp),
-                ) {
-                    sel.forEach { p ->
-                        FilterChip(
-                            selected = true,
-                            onClick = { sel = sel - p },
-                            label = { Text(p) },
-                            trailingIcon = { Text("✕", modifier = Modifier.padding(start = 4.dp)) },
-                        )
-                    }
-                    rest.forEach { p ->
-                        FilterChip(
-                            selected = false,
-                            onClick = { sel = sel + p },
-                            label = { Text("$p (${universe[p]})") },
-                        )
-                    }
-                }
-            }
-        }
-    }
+    PickerScreen(
+        title = "Eigenschaften",
+        universe = vm.sensorUniverse,
+        error = vm.sensorUniverseError,
+        selected = vm.sensorProps,
+        onSave = vm::saveSensorProps,
+        onDismiss = onDismiss,
+    )
 }

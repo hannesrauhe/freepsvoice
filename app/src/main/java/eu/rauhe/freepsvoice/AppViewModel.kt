@@ -119,6 +119,9 @@ class AppViewModel(app: android.app.Application) : AndroidViewModel(app) {
         private set
     var sensorError by mutableStateOf("")
         private set
+    /** Transient note under the values, used by the dry run. */
+    var sensorNote by mutableStateOf("")
+        private set
     var sensorLoading by mutableStateOf(false)
         private set
     /** Property names with sensor counts, for the picker. */
@@ -130,6 +133,9 @@ class AppViewModel(app: android.app.Application) : AndroidViewModel(app) {
     /** Selected properties, so the top bar can hide the icon until one is picked. */
     var sensorProps by mutableStateOf(settings.sensorProps)
         private set
+    /** The listed devices, keyed by alias — the id and actions behind a writable value. */
+    var sensorDevices by mutableStateOf<Map<String, DeviceHit>>(emptyMap())
+        private set
 
     fun refreshSensors() {
         val props = sensorProps
@@ -137,12 +143,60 @@ class AppViewModel(app: android.app.Application) : AndroidViewModel(app) {
         if (props.isEmpty()) return
         sensorLoading = true
         viewModelScope.launch(Dispatchers.IO) {
-            runCatching { SensorsClient(settings.freepsUrl).values(props) }
-                .fold(
-                    onSuccess = { sensorGroups = Sensors.groups(props, it); sensorError = "" },
-                    onFailure = { sensorError = it.message ?: "keine Verbindung" },
-                )
+            // The device endpoint also carries the id and actions, which is what makes a value
+            // editable. Keyed by alias, so the keys stay consistent with the action lookup.
+            val byId = runCatching { DevicesClient(settings.freepsUrl).byProperty(props) }
+            val values = byId.fold(
+                onSuccess = {
+                    sensorDevices = it
+                    loadSchemas(it.values
+                        .filter { d -> props.any { p -> Devices.actionFor(p, d.actions) != null } }
+                        .map { d -> d.id })
+                    it.mapValues { d -> d.value.props }
+                },
+                // Older freeps has no device operator: the screen stays read-only instead of failing.
+                onFailure = {
+                    sensorDevices = emptyMap()
+                    runCatching { SensorsClient(settings.freepsUrl).values(props) }
+                        .onFailure { e -> sensorError = e.message ?: "keine Verbindung" }
+                        .getOrDefault(emptyMap())
+                },
+            )
+            if (byId.isSuccess || values.isNotEmpty()) sensorError = ""
+            sensorGroups = Sensors.groups(props, values)
             sensorLoading = false
+        }
+    }
+
+    /** What it takes to edit one property of one device: the action and the value it expects. */
+    data class SensorEditor(val id: String, val action: String, val param: ParamSchema?)
+
+    /** The editor for this property of this device, or null when it is read-only. */
+    fun sensorEditor(alias: String, property: String): SensorEditor? {
+        val hit = sensorDevices[alias] ?: return null
+        val action = Devices.actionFor(property, hit.actions) ?: return null
+        val schemas = deviceSchemas[hit.id] ?: return null
+        if (schemas.isEmpty()) return null
+        val schema = schemas[action]
+            ?: schemas.entries.firstOrNull { it.key.equals(action, ignoreCase = true) }?.value
+            ?: return null
+        return SensorEditor(hit.id, action, schema.param)
+    }
+
+    /** Sets a property through its action, then reloads so the shown value catches up. */
+    fun setSensorValue(id: String, action: String, value: String?) {
+        if (settings.dryRun) {
+            sensorNote = "◌ $action $value — Trockentest"
+            return
+        }
+        sensorNote = ""
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                DevicesClient(settings.freepsUrl).execute(id, action, value)
+            }.fold(onSuccess = { it }, onFailure = { it.message ?: "Fehler" })
+            withContext(Dispatchers.Main) {
+                if (res == null) refreshSensors() else sensorError = res
+            }
         }
     }
 
@@ -162,6 +216,122 @@ class AppViewModel(app: android.app.Application) : AndroidViewModel(app) {
         settings.sensorProps = props
         sensorProps = props
         refreshSensors()
+    }
+
+    /** Selected action names, so the top bar can hide the icon until one is picked. */
+    var deviceActions by mutableStateOf(settings.deviceActions)
+        private set
+    /** Action names with device counts, for the picker. */
+    var deviceUniverse by mutableStateOf<Map<String, Int>?>(null)
+        private set
+    var deviceUniverseError by mutableStateOf("")
+        private set
+    var deviceTiles by mutableStateOf<List<Devices.Item>>(emptyList())
+        private set
+    /** The devices hidden via the tile menu, so the edit screen can offer them again. */
+    var hiddenTiles by mutableStateOf<List<Devices.Item>>(emptyList())
+        private set
+    var hiddenDevices by mutableStateOf(settings.hiddenDevices)
+        private set
+    /** Action schemas per device id, fetched once per device and reused. */
+    var deviceSchemas by mutableStateOf<Map<String, Map<String, ActionSchema>>>(emptyMap())
+        private set
+    var deviceError by mutableStateOf("")
+        private set
+    var deviceLoading by mutableStateOf(false)
+        private set
+    /** Last execution outcome per "id/action", shown inline until the next action. */
+    var deviceResults by mutableStateOf<Map<String, String>>(emptyMap())
+        private set
+    private val schemaCache = mutableMapOf<String, Map<String, ActionSchema>>()
+    private var lastDevices: Map<String, DeviceHit> = emptyMap()
+
+    fun refreshDevices() {
+        val actions = deviceActions
+        deviceTiles = emptyList()
+        if (actions.isEmpty()) return
+        deviceLoading = true
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { DevicesClient(settings.freepsUrl).devices(actions) }
+                .fold(
+                    onSuccess = {
+                        lastDevices = it
+                        splitTiles()
+                        deviceError = ""
+                        loadSchemas(deviceTiles.map { t -> t.id })
+                    },
+                    onFailure = { deviceError = it.message ?: "keine Verbindung" },
+                )
+            deviceLoading = false
+        }
+    }
+
+    private fun splitTiles() {
+        deviceTiles = Devices.tiles(deviceActions, lastDevices, hiddenDevices)
+        hiddenTiles = Devices.hiddenTiles(deviceActions, lastDevices, hiddenDevices)
+    }
+
+    /** Hide a device completely, or show it again. Persisted, so it survives restarts. */
+    fun setDeviceHidden(id: String, hidden: Boolean) {
+        hiddenDevices = if (hidden) (hiddenDevices + id).distinct() else hiddenDevices - id
+        settings.hiddenDevices = hiddenDevices
+        splitTiles()
+        // Hidden devices are not fetched, so the schema arrives late when it is shown again.
+        if (!hidden) viewModelScope.launch(Dispatchers.IO) { loadSchemas(listOf(id)) }
+    }
+
+    /** Schemas are only needed to render controls; a device without one stays a plain button. */
+    private fun loadSchemas(ids: List<String>) {
+        val missing = ids.filter { !schemaCache.containsKey(it) }
+        if (missing.isEmpty()) return
+        val client = DevicesClient(settings.freepsUrl)
+        val fetched = missing.mapNotNull { id ->
+            val (category, name) = Devices.splitId(id)
+            if (category.isEmpty()) return@mapNotNull null
+            runCatching { client.schema(category, name) }.getOrNull()?.let { id to it }
+        }.toMap()
+        if (fetched.isEmpty()) return
+        schemaCache.putAll(fetched)
+        deviceSchemas = schemaCache.toMap()
+    }
+
+    /** Only needed while the picker is open. */
+    fun loadDeviceUniverse() {
+        if (deviceUniverse != null) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching { DevicesClient(settings.freepsUrl).universe() }
+                .fold(
+                    onSuccess = { deviceUniverse = it; deviceUniverseError = "" },
+                    onFailure = { deviceUniverseError = it.message ?: "keine Verbindung" },
+                )
+        }
+    }
+
+    fun saveDeviceActions(actions: List<String>) {
+        settings.deviceActions = actions
+        deviceActions = actions
+        refreshDevices()
+    }
+
+    /** Fires one action; the server answers empty on success, a message on failure. */
+    fun executeOnDevice(id: String, action: String, value: String?) {
+        val key = Devices.key(id, action)
+        if (settings.dryRun) {
+            deviceResults = deviceResults + (key to "◌ $action")
+            deviceError = ""
+            return
+        }
+        deviceResults = deviceResults + (key to "…")
+        viewModelScope.launch(Dispatchers.IO) {
+            val res = runCatching {
+                DevicesClient(settings.freepsUrl).execute(id, action, value)
+            }
+            val note = res.fold(
+                onSuccess = { it?.let { e -> "✗ $e" } ?: "✓ $action" },
+                onFailure = { "✗ ${it.message ?: "Fehler"}" },
+            )
+            deviceResults = deviceResults + (key to note)
+        }
     }
 
     /** Checks the values currently in the settings fields, not the saved ones. */

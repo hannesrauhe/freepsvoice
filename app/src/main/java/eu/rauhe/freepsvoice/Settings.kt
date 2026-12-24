@@ -64,6 +64,16 @@ class Settings(context: Context) {
         get() = (prefs.getString("sensor_props", "") ?: "").split("\n").filter { it.isNotBlank() }
         set(v) = put("sensor_props", v.joinToString("\n"))
 
+    /** Action names shown on the devices screen, in display order. */
+    var deviceActions: List<String>
+        get() = (prefs.getString("device_actions", "") ?: "").split("\n").filter { it.isNotBlank() }
+        set(v) = put("device_actions", v.joinToString("\n"))
+
+    /** Device ids hidden on the devices screen, despite their actions. */
+    var hiddenDevices: List<String>
+        get() = (prefs.getString("hidden_devices", "") ?: "").split("\n").filter { it.isNotBlank() }
+        set(v) = put("hidden_devices", v.joinToString("\n"))
+
     /** Display name for freeps; blank = model name. The sensor key is derived from it. */
     var deviceName: String
         get() = get("device_name", "")

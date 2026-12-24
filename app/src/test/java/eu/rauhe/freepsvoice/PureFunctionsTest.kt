@@ -198,18 +198,136 @@ class SensorsTest {
     }
 
     @Test fun `editor sorts by how many sensors have the property`() {
-        val order = Sensors.editorOrder(mapOf("temperature" to 11, "Active" to 126, "hue" to 3))
+        val order = Picker.editorOrder(mapOf("temperature" to 11, "Active" to 126, "hue" to 3))
         assertEquals(listOf("Active", "temperature", "hue"), order)
     }
 
     @Test fun `ties in count sort by name`() {
-        val order = Sensors.editorOrder(mapOf("Beta" to 2, "alpha" to 2))
+        val order = Picker.editorOrder(mapOf("Beta" to 2, "alpha" to 2))
         assertEquals(listOf("alpha", "Beta"), order)
     }
 
     @Test fun `search is case-insensitive substring`() {
         val names = listOf("temperature", "battery", "main.temp")
-        assertEquals(listOf("temperature", "main.temp"), Sensors.filter(names, "TEMP"))
-        assertEquals(names, Sensors.filter(names, "  "))
+        assertEquals(listOf("temperature", "main.temp"), Picker.filter(names, "TEMP"))
+        assertEquals(names, Picker.filter(names, "  "))
+    }
+}
+
+class DevicesTest {
+    @Test fun `every device becomes one tile with its selected actions`() {
+        val devices = mapOf(
+            "Plug" to DeviceHit("fritz_dev.17", listOf("setswitchon", "sethkrtsoll")),
+            "Lamp" to DeviceHit("fritz_dev.16", listOf("setswitchon", "setBrightness")),
+            "Heizung" to DeviceHit("fritz_dev.23", listOf("sethkrtsoll")),
+        )
+        val tiles = Devices.tiles(listOf("setswitchon", "sethkrtsoll"), devices)
+        assertEquals(listOf("Heizung", "Lamp", "Plug"), tiles.map { it.alias })
+        assertEquals(listOf("setswitchon"), tiles.first { it.alias == "Lamp" }.actions)
+        assertEquals(listOf("setswitchon", "sethkrtsoll"),
+            tiles.first { it.alias == "Plug" }.actions)
+    }
+
+    @Test fun `actions the selection does not include stay hidden`() {
+        val devices = mapOf("Lamp" to DeviceHit("ga.lamp", listOf("turnOn", "drawText")))
+        assertEquals(listOf("turnOn"), Devices.tiles(listOf("turnOn"), devices).single().actions)
+    }
+
+    @Test fun `device without a selected action is left out`() {
+        val devices = mapOf("Lamp" to DeviceHit("ga.lamp", listOf("drawText")))
+        assertTrue(Devices.tiles(listOf("turnOn"), devices).isEmpty())
+    }
+
+    @Test fun `empty selection yields no tiles`() {
+        assertTrue(Devices.tiles(emptyList(),
+            mapOf("Lamp" to DeviceHit("ga.lamp", listOf("turnOn")))).isEmpty())
+    }
+
+    @Test fun `hidden devices move to the hidden list instead of disappearing`() {
+        val devices = mapOf(
+            "Lamp" to DeviceHit("ga.lamp", listOf("turnOn")),
+            "Plug" to DeviceHit("ga.plug", listOf("turnOn")),
+        )
+        val hidden = Devices.tiles(listOf("turnOn"), devices, hidden = listOf("ga.plug"))
+        assertEquals(listOf("Lamp"), hidden.map { it.alias })
+        assertEquals(listOf("Plug"),
+            Devices.hiddenTiles(listOf("turnOn"), devices, listOf("ga.plug")).map { it.alias })
+    }
+
+    @Test fun `hiding an unknown id changes nothing`() {
+        val devices = mapOf("Lamp" to DeviceHit("ga.lamp", listOf("turnOn")))
+        assertEquals(1, Devices.tiles(listOf("turnOn"), devices, listOf("ga.gone")).size)
+    }
+
+    @Test fun `a property is written by the set action of the same name`() {
+        assertEquals("setTargetTemperature",
+            Devices.actionFor("targetTemperature", listOf("setTargetTemperature", "turnOn")))
+        assertEquals("setLevel", Devices.actionFor("level", listOf("setLevel")))
+    }
+
+    @Test fun `the action name match ignores case and keeps the servers spelling`() {
+        assertEquals("setlevel", Devices.actionFor("Level", listOf("setlevel")))
+    }
+
+    @Test fun `read-only properties have no action`() {
+        assertNull(Devices.actionFor("battery", listOf("turnOn", "turnOff")))
+        assertNull(Devices.actionFor("temperature", emptyList()))
+    }
+
+    @Test fun `device listing keeps the property values`() {
+        val d = Devices.parseDevices(
+            """{"Badezimmer":{"ID":"Fritz_dev.22","Properties":{"targetTemperature":17},
+               "Actions":["setTargetTemperature"]}}"""
+        )
+        val hit = d.getValue("Badezimmer")
+        assertEquals(17, (hit.props["targetTemperature"] as Number).toInt())
+        assertEquals("setTargetTemperature",
+            Devices.actionFor("targetTemperature", hit.actions))
+    }
+
+    @Test fun `device listing without properties parses`() {
+        val d = Devices.parseDevices("""{"Plug":{"ID":"tuya.plug","Actions":["turnOn"]}}""")
+        assertTrue(d.getValue("Plug").props.isEmpty())
+    }
+
+    @Test fun `ids split at the first dot`() {
+        assertEquals("fritz_dev" to "17", Devices.splitId("fritz_dev.17"))
+        assertEquals("tuya" to "dehumidifier", Devices.splitId("tuya.dehumidifier"))
+        assertEquals("" to "orphan", Devices.splitId("orphan"))
+    }
+
+    @Test fun `per action listing counts devices`() {
+        val u = Devices.parseUniverse("""{"setSwitch":["tuya.a","tuya.b"],"turnOn":["ga.l"]}""")
+        assertEquals(mapOf("setSwitch" to 2, "turnOn" to 1), u)
+    }
+
+    @Test fun `device listing keeps the id and its actions`() {
+        val d = Devices.parseDevices(
+            """{"Dehumidifier":{"ID":"tuya.dehumidifier","Actions":["setSwitch","setHumidity"]}}"""
+        )
+        assertEquals(DeviceHit("tuya.dehumidifier", listOf("setSwitch", "setHumidity")),
+            d.getValue("Dehumidifier"))
+    }
+
+    @Test fun `device listing without actions key parses`() {
+        val d = Devices.parseDevices("""{"gb.thermometer":{"ID":"gb.thermometer"}}""")
+        assertEquals(emptyList<String>(), d.getValue("gb.thermometer").actions)
+    }
+
+    @Test fun `schema keeps parameter name type and labels`() {
+        val s = Devices.parseSchemas(
+            """{"sethkrtsoll":{"Param":{"Name":"temperature","Type":"float",
+               "Doc":"target temperature in °C","Values":{"off":"253","comfort":"36"}}}}"""
+        )
+        val p = s.getValue("sethkrtsoll").param!!
+        assertEquals("temperature", p.name)
+        assertEquals("float", p.type)
+        assertTrue(p.isNumber)
+        assertEquals(mapOf("off" to "253", "comfort" to "36"), p.values)
+    }
+
+    @Test fun `action without parameters has no Param key`() {
+        assertEquals(ActionSchema(null),
+            Devices.parseSchemas("""{"setswitchon":{}}""").getValue("setswitchon"))
     }
 }

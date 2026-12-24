@@ -23,6 +23,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Home
 import androidx.compose.material.icons.filled.List
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Warning
@@ -134,6 +135,8 @@ fun App() {
     var showAlerts by remember { mutableStateOf(false) }
     var showSensors by remember { mutableStateOf(false) }
     var editSensors by remember { mutableStateOf(false) }
+    var showDevices by remember { mutableStateOf(false) }
+    var editDevices by remember { mutableStateOf(false) }
     var kioskOn by remember { mutableStateOf(vm.settings.kioskEnabled) }
     // Refresh after the settings screen may have changed it.
     LaunchedEffect(showSettings) { kioskOn = vm.settings.kioskEnabled }
@@ -160,6 +163,12 @@ fun App() {
                     if (vm.sensorProps.isNotEmpty()) {
                         IconButton(onClick = { showSensors = true }) {
                             Icon(Icons.Default.List, contentDescription = "Sensoren",
+                                modifier = Modifier.size(32.dp))
+                        }
+                    }
+                    if (vm.deviceActions.isNotEmpty()) {
+                        IconButton(onClick = { showDevices = true }) {
+                            Icon(Icons.Default.Home, contentDescription = "Geräte",
                                 modifier = Modifier.size(32.dp))
                         }
                     }
@@ -315,10 +324,13 @@ fun App() {
         vm,
         onDismiss = { showSettings = false },
         onEditSensors = { editSensors = true },
+        onEditActions = { editDevices = true },
     )
     if (showAlerts) AlertsScreen(vm) { showAlerts = false }
     if (showSensors) SensorsScreen(vm, onDismiss = { showSensors = false }, onEdit = { editSensors = true })
     if (editSensors) SensorPickerScreen(vm) { editSensors = false }
+    if (showDevices) DevicesScreen(vm, onDismiss = { showDevices = false }, onEdit = { editDevices = true })
+    if (editDevices) ActionPickerScreen(vm) { editDevices = false }
 }
 
 /**

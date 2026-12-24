@@ -22,7 +22,8 @@ import androidx.compose.ui.unit.dp
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(vm: AppViewModel, onDismiss: () -> Unit, onEditSensors: () -> Unit) {
+fun SettingsScreen(vm: AppViewModel, onDismiss: () -> Unit, onEditSensors: () -> Unit,
+                   onEditActions: () -> Unit) {
     val context = LocalContext.current
     val s = vm.settings
     var key by remember { mutableStateOf(s.mistralKey) }
@@ -182,6 +183,21 @@ fun SettingsScreen(vm: AppViewModel, onDismiss: () -> Unit, onEditSensors: () ->
                     )
                 }
                 TextButton(onClick = onEditSensors) { Text("Wählen") }
+            }
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Aktionen", style = MaterialTheme.typography.titleSmall)
+                    Text(
+                        if (vm.deviceActions.isEmpty())
+                            "Nichts gewählt. Aktionen auswählen, dann erscheint das Symbol oben."
+                        else "Bedienbar: ${vm.deviceActions.joinToString(", ")}",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
+                TextButton(onClick = onEditActions) { Text("Wählen") }
             }
 
             if (wallMode) {
